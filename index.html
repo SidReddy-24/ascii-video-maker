@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ASCII Video Maker</title>
+<meta name="claude:search" content="A tool that turns a video from your device into an ASCII art video with gradient shading and sound. Choose a video, pick colour and detail, preview it live, then record and download the result. Similar to ASCII camera or text-mode video converters.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f3f1ec;--ink:#17160f;--mute:#6b675a;--line:#cfcabb;--acc:#0b7a3b;--accfg:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d0f0c;--ink:#e6efe0;--mute:#8a9684;--line:#2a3326;--acc:#5dff8f;--accfg:#04130a}}
+:root[data-theme="dark"]{--bg:#0d0f0c;--ink:#e6efe0;--mute:#8a9684;--line:#2a3326;--acc:#5dff8f;--accfg:#04130a}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Courier New",ui-monospace,monospace}
+main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:28px;margin:8px 0 4px;letter-spacing:-.02em}
+p.sub{margin:0 0 20px;color:var(--mute)}
+.stage{background:#000;border:1px solid var(--line);min-height:200px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.stage canvas,.stage video,.stage img{max-width:100%;max-height:70vh;display:block}
+[hidden]{display:none!important}
+.hint{color:#6f7d69;padding:40px 16px;text-align:center}
+.row{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;align-items:end}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);flex:1 1 150px}
+select,input[type=range]{width:100%;font:inherit;color:var(--ink);background:transparent}
+select{padding:8px;border:1px solid var(--line)}
+button,.btn{font:inherit;font-weight:700;padding:12px 18px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer;text-align:center}
+button.main{background:var(--acc);color:var(--accfg)}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+progress{width:100%;height:10px;accent-color:var(--acc)}
+#msg{color:var(--mute);min-height:1.5em;font-size:14px}
+#result{margin-top:20px}
+#result h2{font-size:18px;margin:0 0 8px}
+</style>
+</head>
+<body>
+<main>
+<h1>ASCII Video Maker</h1>
+<p class="sub">Choose a video or a photo. Preview it as ASCII, then convert it and download the result. Videos keep their sound.</p>
+
+<div class="stage" id="stage"><div class="hint" id="hint">Nothing yet. Choose a video or photo below.</div></div>
+
+<div class="row">
+  <button class="main" id="pick">Choose video or photo</button>
+  <input type="file" id="file" accept="video/*,image/*" hidden>
+</div>
+
+<div class="row">
+  <label>Detail (characters across): <span id="colsv">110</span>
+    <input type="range" id="cols" min="20" max="600" step="10" value="110"></label>
+  <label>Colour
+    <select id="mode">
+      <option value="color">Original colours</option>
+      <option value="green">Green terminal</option>
+      <option value="amber">Amber</option>
+      <option value="white">White</option>
+    </select></label>
+  <label>Contrast: <span id="conv">1.2</span>
+    <input type="range" id="contrast" min="0.3" max="4" step="0.1" value="1.2"></label>
+</div>
+
+<div class="row">
+  <label>Subject cutting
+    <select id="cut">
+      <option value="off">Off</option>
+      <option value="pick">Remove a colour (tap the picture)</option>
+      <option value="static">Remove still background (video, steady camera)</option>
+    </select></label>
+  <label>Cut strength: <span id="tolv">60</span>
+    <input type="range" id="tol" min="10" max="200" step="5" value="60"></label>
+</div>
+<div class="sub" id="cuthelp" style="font-size:13px;margin:-8px 0 8px" hidden></div>
+
+<div class="row">
+  <button class="main" id="go" disabled>Convert and record</button>
+  <button id="stop" disabled>Cancel</button>
+</div>
+<progress id="prog" value="0" max="1" hidden></progress>
+<div id="msg"></div>
+<div class="sub" style="font-size:13px;margin-top:8px">Detail above about 250 is best for photos. Videos play smoothly at any detail, but are saved at up to 1920 pixels so the file stays small.</div>
+
+<div id="result" hidden>
+  <h2 id="rtitle">Your ASCII video</h2>
+  <div class="stage"><video id="out" controls playsinline></video><img id="outimg" alt="ASCII version of your photo" hidden></div>
+  <div class="row"><button class="main" id="dl">Download</button></div>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const CW = 8, CH = 16;                       // glyph cell in output pixels
+const v = document.createElement("video");   // hidden source
+v.playsInline = true; v.preload = "auto";
+const out = document.createElement("canvas");
+const gl = out.getContext("webgl2", {preserveDrawingBuffer:true, antialias:false, alpha:false});
+const VS = `#version 300 es
+in vec2 a; out vec2 vUv;
+void main(){ vUv = vec2(a.x*.5+.5, .5-a.y*.5); gl_Position = vec4(a,0.,1.); }`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 o;
+uniform sampler2D uImg, uAtlas;
+uniform vec2 uGrid; uniform float uN, uK, uLod; uniform int uMode;
+void main(){
+  vec2 p = vUv*uGrid, cell = floor(p), f = fract(p);
+  vec4 s = textureLod(uImg, (cell+.5)/uGrid, uLod);
+  if (s.a < .5) { o = vec4(0.,0.,0.,1.); return; }
+  float l = clamp((dot(s.rgb, vec3(.299,.587,.114)) - .5)*uK + .5, 0., 1.);
+  float idx = floor(l*uN + .5);
+  float a = texture(uAtlas, vec2((idx+f.x)/(uN+1.), f.y)).r;
+  vec3 c;
+  if (uMode==0) { float m = max(max(s.r,s.g), max(s.b,.004)); c = s.rgb*.55 + s.rgb/m*.45; }
+  else if (uMode==1) c = vec3(40.*l, 90.+165.*l, 60.*l)/255.;
+  else if (uMode==2) c = vec3(110.+145.*l, 60.+110.*l, 10.*l)/255.;
+  else c = vec3((90.+165.*l)/255.);
+  o = vec4(c*a, 1.);
+}`;
+const U = {}; let texImg = null;
+function glInit(){
+  if (!gl) { document.getElementById("msg").textContent = "This browser doesn’t support WebGL2, which this tool needs."; return; }
+  const sh = (t, src) => { const o = gl.createShader(t); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(pr); gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, "a"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  for (const n of ["uImg","uAtlas","uGrid","uN","uK","uLod","uMode"]) U[n] = gl.getUniformLocation(pr, n);
+  // glyph atlas: one cell per character, dark to bright
+  const at = document.createElement("canvas"); at.width = RAMP.length * CW; at.height = CH;
+  const ac = at.getContext("2d"); ac.fillStyle = "#000"; ac.fillRect(0, 0, at.width, at.height);
+  ac.fillStyle = "#fff"; ac.font = `bold ${CH - 2}px "Courier New",monospace`; ac.textBaseline = "top";
+  for (let i = 0; i < RAMP.length; i++) ac.fillText(RAMP[i], i * CW, 1);
+  gl.activeTexture(gl.TEXTURE1);
+  const ta = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, ta);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, at);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+  texImg = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texImg);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(U.uImg, 0); gl.uniform1i(U.uAtlas, 1);
+}
+const small = document.createElement("canvas"), sctx = small.getContext("2d", {willReadFrequently:true});
+let url = null, recording = false, rec = null, chunks = [], blob = null, ext = "webm";
+let isImage = false, img = null;
+let cutBg = null, bg = null, bgKey = "", lastData = null, building = false;
+function seek(t){ return new Promise(r => { const h = () => { v.removeEventListener("seeked", h); r(); }; v.addEventListener("seeked", h); v.currentTime = Math.min(t, (v.duration || t) - 0.05); }); }
+async function buildBg(){
+  if (building || isImage || !v.videoWidth) return;
+  const cols = small.width, rows = small.height, key = cols + "x" + rows + "|" + v.src;
+  if (bg && bgKey === key) return;
+  building = true; const wasPlaying = !v.paused, t0 = v.currentTime; v.pause();
+  msg("Learning the background…");
+  const N = 15, dur = v.duration || 1, frames = [];
+  for (let k = 0; k < N; k++) {
+    await seek((k + 0.5) / N * dur);
+    sctx.drawImage(v, 0, 0, cols, rows);
+    frames.push(sctx.getImageData(0, 0, cols, rows).data.slice());
+  }
+  const len = cols * rows * 4, tmp = new Uint8Array(N); bg = new Uint8ClampedArray(len);
+  for (let i = 0; i < len; i++) { if (i % 4 === 3) { bg[i] = 255; continue; } for (let k = 0; k < N; k++) tmp[k] = frames[k][i]; tmp.sort(); bg[i] = tmp[N >> 1]; }
+  bgKey = key; await seek(t0); building = false;
+  if (wasPlaying || !recording) v.play().catch(()=>{});
+  msg("Background learned. Cut strength sets how much is removed.");
+}
+const srcW = () => isImage ? img.naturalWidth : v.videoWidth;
+const srcH = () => isImage ? img.naturalHeight : v.videoHeight;
+let audioCtx = null, audioDest = null, sourceNode = null, raf = 0, cancelled = false;
+
+$("pick").onclick = () => $("file").click();
+$("cols").oninput = () => { $("colsv").textContent = $("cols").value; layout(); if (isImage) draw(); };
+$("mode").onchange = () => { if (isImage) draw(); };
+$("contrast").oninput = () => { $("conv").textContent = $("contrast").value; if (isImage) draw(); };
+$("tol").oninput = () => { $("tolv").textContent = $("tol").value; if (isImage) draw(); };
+$("cols").onchange = () => { if ($("cut").value === "static") buildBg(); };
+$("cut").onchange = async () => {
+  const m = $("cut").value, h = $("cuthelp"); h.hidden = m === "off";
+  if (m === "pick") h.textContent = "Tap the background in the picture to remove its colour.";
+  if (m === "static") {
+    if (isImage || !v.videoWidth) { $("cut").value = "off"; h.hidden = true; return msg("Still-background cutting needs a video."); }
+    h.textContent = "Works when the camera doesn’t move and the person moves around a little. Someone standing perfectly still all video becomes part of the background.";
+    await buildBg();
+  }
+  if (isImage) draw();
+};
+out.addEventListener("click", e => {
+  if ($("cut").value !== "pick" || !lastData) return;
+  const rc = out.getBoundingClientRect(), cols = small.width, rows = small.height;
+  const cx = Math.min(cols - 1, Math.max(0, Math.floor((e.clientX - rc.left) / rc.width * cols)));
+  const cy = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - rc.top) / rc.height * rows)));
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const x = cx + dx, y = cy + dy; if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    const i = (y * cols + x) * 4; r += lastData[i]; g += lastData[i+1]; b += lastData[i+2]; n++;
+  }
+  cutBg = [r / n, g / n, b / n];
+  $("cuthelp").textContent = "Colour removed. Tap another spot to change it, or raise Cut strength to clean the edges.";
+  if (isImage) draw();
+});
+$("file").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (url) URL.revokeObjectURL(url);
+  url = URL.createObjectURL(f);
+  $("result").hidden = true; blob = null;
+  bg = null; cutBg = null; $("cut").value = "off"; $("cuthelp").hidden = true;
+  if (f.type.startsWith("image/")) {
+    isImage = true; v.pause(); cancelAnimationFrame(raf);
+    const im = new Image();
+    im.onload = () => { img = im; layout(); mount(out); draw(); $("go").disabled = false; $("go").textContent = "Convert to image"; msg("Adjust detail, colour and contrast, then press Convert to image."); };
+    im.onerror = () => msg("This browser can’t read that photo. Try a JPG or PNG.");
+    im.src = url;
+    return;
+  }
+  isImage = false; img = null; $("go").textContent = "Convert and record";
+  v.src = url; v.loop = true; v.muted = true;
+  v.onloadeddata = () => { layout(); mount(out); $("go").disabled = false; v.play().catch(()=>{}); msg("Previewing. Press Convert and record when ready."); loop(); };
+  v.onerror = () => msg("This browser can’t read that video. Try an MP4 (H.264).");
+};
+function mount(el){ const s=$("stage"); s.replaceChildren(el); }
+function msg(t){ $("msg").textContent = t; }
+
+function layout(){
+  if (!srcW() || !gl) return;
+  const cols = +$("cols").value;
+  const rows = Math.max(8, Math.round(cols * (srcH() / srcW()) * (CW / CH)));
+  small.width = cols; small.height = rows;
+  const maxPx = isImage ? 4096 : 1920;          // keeps video recording within encoder limits
+  const sc = Math.min(1, maxPx / (cols * CW), maxPx / (rows * CH));
+  out.width = Math.round(cols * CW * sc); out.height = Math.round(rows * CH * sc);
+  gl.viewport(0, 0, out.width, out.height);
+}
+
+function draw(){
+  const cols = small.width, rows = small.height;
+  if (!gl || !cols || (!isImage && v.readyState < 2)) return;
+  const src = isImage ? img : v;
+  const cutMode = $("cut").value, tol2 = $("tol").value ** 2;
+  const useBg = cutMode === "static" && bg && bgKey === cols + "x" + rows + "|" + v.src;
+  const useCol = cutMode === "pick" && cutBg;
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texImg);
+  let lod = 0;
+  if (useBg || cutMode === "pick") {
+    // CPU path: needed only while cutting out a subject
+    sctx.drawImage(src, 0, 0, cols, rows);
+    const id = sctx.getImageData(0, 0, cols, rows), d = id.data; lastData = d.slice();
+    if (useBg || useCol) {
+      for (let i = 0; i < d.length; i += 4) {
+        let p, q, s;
+        if (useBg) { p = d[i] - bg[i]; q = d[i+1] - bg[i+1]; s = d[i+2] - bg[i+2]; }
+        else { p = d[i] - cutBg[0]; q = d[i+1] - cutBg[1]; s = d[i+2] - cutBg[2]; }
+        d[i+3] = (p*p + q*q + s*s < tol2) ? 0 : 255;
+      }
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, id);
+  } else {
+    // GPU path: the video frame goes straight to the graphics chip
+    lastData = null;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    lod = Math.max(0, Math.log2(srcW() / cols));
+  }
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.uniform2f(U.uGrid, cols, rows);
+  gl.uniform1f(U.uN, RAMP.length - 1);
+  gl.uniform1f(U.uK, +$("contrast").value);
+  gl.uniform1f(U.uLod, lod);
+  gl.uniform1i(U.uMode, {color:0, green:1, amber:2, white:3}[$("mode").value]);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+let lastT = -1;
+function loop(){
+  cancelAnimationFrame(raf);
+  const step = () => {
+    if (isImage || v.paused || v.currentTime !== lastT) { draw(); lastT = v.currentTime; }
+    if (recording) $("prog").value = v.currentTime / (v.duration || 1);
+    raf = requestAnimationFrame(step);
+  };
+  step();
+}
+
+glInit();
+
+function pickType(){
+  const opts = [["video/mp4;codecs=avc1,mp4a.40.2","mp4"],["video/mp4","mp4"],["video/webm;codecs=vp9,opus","webm"],["video/webm;codecs=vp8,opus","webm"],["video/webm","webm"]];
+  for (const [t,e] of opts) if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return {t,e};
+  return null;
+}
+
+$("go").onclick = async () => {
+  if (isImage) {
+    draw();
+    out.toBlob(b => {
+      if (!b) return msg("Couldn’t create the image.");
+      blob = b; ext = "png";
+      $("outimg").src = URL.createObjectURL(b);
+      $("outimg").hidden = false; $("out").hidden = true;
+      $("rtitle").textContent = "Your ASCII photo";
+      $("result").hidden = false;
+      msg("Done. " + (b.size/1048576).toFixed(1) + " MB, PNG.");
+      $("result").scrollIntoView({behavior:"smooth"});
+    }, "image/png");
+    return;
+  }
+  const type = pickType();
+  if (!type) return msg("This browser can’t record video. Use Chrome, Edge or Firefox.");
+  cancelled = false; chunks = []; ext = type.e;
+  $("go").disabled = true; $("stop").disabled = false; $("pick").disabled = true; $("result").hidden = true;
+  $("prog").hidden = false; $("prog").value = 0;
+  msg("Recording in real time. Keep this tab open and the screen on.");
+
+  const stream = out.captureStream(30);
+  v.loop = false; v.muted = false; v.currentTime = 0;
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    if (!sourceNode) { sourceNode = audioCtx.createMediaElementSource(v); audioDest = audioCtx.createMediaStreamDestination(); }
+    sourceNode.disconnect(); sourceNode.connect(audioDest);   // sound goes to the recording, not the speakers
+    await audioCtx.resume();
+    audioDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  } catch(e) { /* no audio track available: record silent video */ }
+
+  rec = new MediaRecorder(stream, {mimeType: type.t, videoBitsPerSecond: 6_000_000});
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = finish;
+  recording = true; rec.start(500);
+  await v.play().catch(()=>{});
+  v.onended = () => { if (recording) rec.stop(); };
+};
+
+$("stop").onclick = () => { cancelled = true; if (recording) rec.stop(); };
+
+function finish(){
+  recording = false; v.pause(); v.onended = null; v.loop = true; v.muted = true;
+  $("go").disabled = false; $("stop").disabled = true; $("pick").disabled = false; $("prog").hidden = true;
+  if (cancelled || !chunks.length) { msg("Cancelled."); v.play().catch(()=>{}); return; }
+  blob = new Blob(chunks, {type: "video/" + ext});
+  $("out").src = URL.createObjectURL(blob);
+  $("out").hidden = false; $("outimg").hidden = true;
+  $("rtitle").textContent = "Your ASCII video";
+  $("result").hidden = false;
+  msg("Done. " + (blob.size/1048576).toFixed(1) + " MB, " + ext.toUpperCase() + ".");
+  $("result").scrollIntoView({behavior:"smooth"});
+  v.play().catch(()=>{});
+}
+
+$("dl").onclick = async () => {
+  if (!blob) return;
+  const name = (isImage ? "ascii-photo." : "ascii-video.") + ext;
+  try {
+    const dl = window.claude && await claude.use("downloads");
+    if (dl) { await dl.save({filename: name, data: blob}); return; }
+  } catch(e) { if (e && e.code === "declined") return; }
+  // Outside claude.ai: normal browser download
+  const a = document.createElement("a"); a.href = isImage ? $("outimg").src : $("out").src; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  msg("If nothing downloaded, press and hold the video and choose Download.");
+};
+</script>
+</body>
+</html>
